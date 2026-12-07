@@ -472,3 +472,24 @@ fn an_opacity_change_replays_the_align_bar() {
     h.run_steps(1);
     assert!(views_ran(&h, "align_bar::BarKey") > 0, "three selected layers enable the distribute actions and run the bar");
 }
+
+/// The status bar shows the pointer's X/Y document pixel, so its version follows that pixel: without it the bar is not
+/// run again and the readout stays as first drawn.
+#[test]
+fn the_pointer_pixel_is_in_the_status_bar_version() {
+    let mut h = harness();
+    h.run_steps(4);
+    let app = h.state_mut();
+    let version = crate::panels::region_versions::status_bar;
+    app.hover_doc = None;
+    let off = version(app);
+    app.hover_doc = Some([3.2, 4.0]);
+    let first = version(app);
+    app.hover_doc = Some([3.7, 4.9]);
+    let same_pixel = version(app);
+    app.hover_doc = Some([5.0, 4.0]);
+    let moved = version(app);
+    assert_ne!(off, first, "the pointer coming onto the canvas");
+    assert_eq!(first, same_pixel, "a move within one pixel");
+    assert_ne!(first, moved, "a move to another pixel");
+}
