@@ -79,6 +79,45 @@ pub fn asks(params: &Value) -> bool {
     as_raw && !photocraft_engine::file_cmds::RAW_LAYOUT_KEYS.iter().any(|key| params.get(*key).is_some_and(|v| !v.is_null()))
 }
 
+/// Where the last-used depth and byte order are kept (desktop only): `<config dir>/photocraft/raw_options.txt`.
+#[cfg(not(any(target_arch = "wasm32", test)))]
+fn memory_file() -> Option<std::path::PathBuf> {
+    let base = std::env::var_os("APPDATA")
+        .or_else(|| std::env::var_os("XDG_CONFIG_HOME"))
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".config")))?;
+    Some(base.join("photocraft").join("raw_options.txt"))
+}
+
+/// The depth and byte order of the last Raw Options OK, if one was kept.
+#[cfg(not(any(target_arch = "wasm32", test)))]
+fn remembered() -> Option<(u32, ByteOrder)> {
+    let text = std::fs::read_to_string(memory_file()?).ok()?;
+    let mut words = text.split_whitespace();
+    let depth: u32 = words.next()?.parse().ok()?;
+    let order = if words.next()? == "ibm" { ByteOrder::IbmPc } else { ByteOrder::Mac };
+    matches!(depth, 8 | 10 | 12 | 16).then_some((depth, order))
+}
+
+/// Keeps the depth and byte order of an OK for the next Raw Options (a failure to write is ignored).
+#[cfg(not(any(target_arch = "wasm32", test)))]
+fn remember(depth: u32, ibm: bool) {
+    if let Some(file) = memory_file() {
+        if let Some(dir) = file.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(file, format!("{depth} {}\n", if ibm { "ibm" } else { "mac" }));
+    }
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn remembered() -> Option<(u32, ByteOrder)> {
+    None
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn remember(_depth: u32, _ibm: bool) {}
+
 /// Whether Raw Options is open.
 fn is_open(app: &PhotocraftApp) -> bool {
     app.framework.dialogs.open_dialogs().iter().any(|d| d.key.as_deref() == Some(KIND))
@@ -163,7 +202,8 @@ pub(crate) fn poll(app: &mut PhotocraftApp) {
 /// Opens Raw Options for the file `name` of `len` bytes that `asked` (the `file.openAs` params)
 /// names, starting at [`RawLayout::defaults_for`].
 pub(crate) fn open(app: &mut PhotocraftApp, asked: Value, name: &str, len: u64) -> DialogId {
-    let layout = RawLayout::defaults_for(len);
+    // Fork: the depth and byte order used last stay, and the size is guessed at 4:3 first.
+    let layout = RawLayout::defaults_guessing(len, remembered());
     let describe = describe(name, len);
     params::open_param_unsaved(app, KIND, fields_of(&layout), asked, move |fields: &mut DialogFields| {
         ParamDialog::command(KIND, tl!("Raw Options"), rows(&describe, &layout)).values(Bind::bound(fields))
@@ -209,6 +249,9 @@ fn rows(describe: &str, layout: &RawLayout) -> Vec<Param> {
 /// a layout not read yet) on the status line. The dialog closes either way.
 pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
     let params = answer(&params::captured(app, &result.key), &result.fields);
+    if let (Some(depth), Some(order)) = (params.get("depth").and_then(Value::as_u64), params.get("byteOrder").and_then(Value::as_str)) {
+        remember(u32::try_from(depth).unwrap_or(8), order == "ibm");
+    }
     let outcome = app.run("file.openAs", params);
     crate::dialogs::alerts::report(app, outcome);
 }

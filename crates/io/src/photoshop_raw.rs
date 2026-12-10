@@ -115,6 +115,56 @@ pub fn guess_size(len: u64) -> Option<(u32, u32)> {
     (side * side == len).then_some((side32, side32))
 }
 
+/// The width and height `samples` pixels make at a common aspect ratio, tried in this order:
+/// 4:3, 16:9, 3:2, then square. `None` when none divides them exactly within [`MAX_SIDE`].
+pub fn guess_size_aspect(samples: u64) -> Option<(u32, u32)> {
+    [(4u64, 3u64), (16, 9), (3, 2), (1, 1)].into_iter().find_map(|(a, b)| guess_size_ratio(samples, a, b))
+}
+
+/// The `a:b` rectangle of exactly `samples` pixels (`a·k` × `b·k`), if there is one within [`MAX_SIDE`].
+fn guess_size_ratio(samples: u64, a: u64, b: u64) -> Option<(u32, u32)> {
+    let unit = a * b;
+    if samples == 0 || !samples.is_multiple_of(unit) {
+        return None;
+    }
+    let k = (samples / unit).isqrt();
+    if k * k * unit != samples {
+        return None;
+    }
+    let (w, h) = (u32::try_from(a * k).ok()?, u32::try_from(b * k).ok()?);
+    ((1..=MAX_SIDE).contains(&w) && (1..=MAX_SIDE).contains(&h)).then_some((w, h))
+}
+
+impl RawLayout {
+    /// Raw Options' starting values for a file of `len` bytes, the fork's version of
+    /// [`Self::defaults_for`]: the depth and byte order used last (`remembered`) are kept, and the
+    /// size is guessed from the file length at an aspect ratio of 4:3 first (so a 4096 × 3072 sensor
+    /// RAW of 10-bit samples in 16-bit words starts at 4096 × 3072), then 16:9, 3:2 and square. A
+    /// remembered depth is tried before 8 and 16 bits; with no match the size starts at 0 × 0.
+    pub fn defaults_guessing(len: u64, remembered: Option<(u32, ByteOrder)>) -> Self {
+        let byte_order = remembered.map_or(ByteOrder::default(), |(_, order)| order);
+        let mut depths: Vec<u32> = remembered.map(|(depth, _)| depth).into_iter().collect();
+        for depth in [8, 16] {
+            if !depths.contains(&depth) {
+                depths.push(depth);
+            }
+        }
+        let layout = |depth: u32, (width, height): (u32, u32)| RawLayout { width, height, channels: 1, depth, byte_order, interleaved: true, header: 0 };
+        for ratios in [&[(4u64, 3u64)][..], &[(16, 9), (3, 2), (1, 1)][..]] {
+            for &depth in &depths {
+                let sample_bytes = u64::from(layout(depth, (0, 0)).sample_bytes());
+                if !len.is_multiple_of(sample_bytes) {
+                    continue;
+                }
+                if let Some(size) = ratios.iter().find_map(|&(a, b)| guess_size_ratio(len / sample_bytes, a, b)) {
+                    return layout(depth, size);
+                }
+            }
+        }
+        layout(depths[0], (0, 0))
+    }
+}
+
 /// The document a Photoshop Raw file named `name` makes, read as `layout` says (see
 /// [`RawLayout::check`] for what is refused). The source is import-only: there is no Photoshop
 /// Raw writer, so Save never writes the document back over the file it came from. As for every
@@ -160,6 +210,32 @@ mod tests {
 
     fn layout(depth: u32, byte_order: ByteOrder) -> RawLayout {
         RawLayout { width: 2, height: 1, channels: 1, depth, byte_order, interleaved: true, header: 0 }
+    }
+
+    #[test]
+    fn the_size_guess_prefers_four_by_three() {
+        assert_eq!(guess_size_aspect(4096 * 3072), Some((4096, 3072)));
+        assert_eq!(guess_size_aspect(1920 * 1080), Some((1920, 1080)));
+        assert_eq!(guess_size_aspect(16), Some((4, 4)));
+        assert_eq!(guess_size_aspect(0), None);
+        assert_eq!(guess_size_aspect(17), None);
+    }
+
+    #[test]
+    fn defaults_keep_the_remembered_depth_and_guess_from_the_file_length() {
+        // 4096 x 3072 samples in 16-bit words: the remembered 10 bits fit, so 10 bits it is.
+        let len = 4096 * 3072 * 2;
+        let l = RawLayout::defaults_guessing(len, Some((10, ByteOrder::IbmPc)));
+        assert_eq!((l.width, l.height, l.depth, l.byte_order), (4096, 3072, 10, ByteOrder::IbmPc));
+        // Nothing remembered: 8 bits has no 4:3 fit but 16 bits does.
+        let l = RawLayout::defaults_guessing(len, None);
+        assert_eq!((l.width, l.height, l.depth, l.byte_order), (4096, 3072, 16, ByteOrder::Mac));
+        // The measured 16-byte file still starts as a 4 x 4 square at 8 bits.
+        let l = RawLayout::defaults_guessing(16, None);
+        assert_eq!((l.width, l.height, l.depth), (4, 4, 8));
+        // No fit: 0 x 0 at the remembered depth.
+        let l = RawLayout::defaults_guessing(17, Some((12, ByteOrder::Mac)));
+        assert_eq!((l.width, l.height, l.depth), (0, 0, 12));
     }
 
     #[test]
