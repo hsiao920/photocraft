@@ -93,11 +93,13 @@ fn open_as_raw_asks_with_the_measured_defaults_and_ok_opens_the_bytes() {
     for (label, off) in [
         ("Interleaved", true),
         ("Last Channel is Transparency", true),
-        ("Mac", true),
-        ("IBM PC", true),
+        ("Mac", false),
+        ("IBM PC", false),
         ("Retain When Saving", true),
         ("8 Bits", false),
-        ("16 Bits", true),
+        ("10 Bits", false),
+        ("12 Bits", false),
+        ("16 Bits", false),
         ("32 Bits", true),
     ] {
         assert_eq!(greyed(&h, label), off, "{label}");
@@ -113,19 +115,21 @@ fn open_as_raw_asks_with_the_measured_defaults_and_ok_opens_the_bytes() {
 }
 
 #[test]
-fn byte_order_and_interleaved_open_up_with_their_depth_and_channels() {
-    // The reader takes one channel at 8 bits only, so Depth and Count offer nothing else, and Byte Order
-    // and Interleaved, which depend on them, stay closed.
+fn byte_order_and_depth_open_up_but_other_channel_layouts_stay_closed() {
+    // The reader takes one channel at 8, 10, 12 or 16 bits (fork), so Count, 32 bits and Interleaved stay closed.
     let path = notes_file("enable", NOTES);
     let mut h = harness();
     open_as_raw(&mut h, &path).unwrap();
     let (id, ctx) = (dialog(&h).expect("Raw Options is open"), h.ctx.clone());
-    for (key, value) in [("channels", json!(2)), ("depth", json!("16")), ("depth", json!("32")), ("byteOrder", json!("ibm")), ("interleaved", json!(false))] {
+    for (key, value) in [("channels", json!(2)), ("depth", json!("32")), ("interleaved", json!(false))] {
         assert!(h.state_mut().framework.dialogs.set_json_field(&ctx, id, key, value.clone()).is_err(), "{key} {value} takes no input");
+    }
+    for (key, value) in [("depth", json!("10")), ("depth", json!("12")), ("depth", json!("16")), ("byteOrder", json!("ibm"))] {
+        assert!(h.state_mut().framework.dialogs.set_json_field(&ctx, id, key, value.clone()).is_ok(), "{key} {value} takes input");
     }
     h.run_steps(3);
     let f = fields(&h);
-    assert_eq!([&f["channels"], &f["depth"], &f["byteOrder"], &f["interleaved"]], [&json!(1), &json!("8"), &json!("mac"), &json!(true)]);
+    assert_eq!([&f["channels"], &f["depth"], &f["byteOrder"], &f["interleaved"]], [&json!(1), &json!("16"), &json!("ibm"), &json!(true)]);
 }
 
 /// A TIFF structure longer than the bytes read up front is checked off the UI thread: nothing is open when

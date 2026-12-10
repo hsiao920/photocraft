@@ -38,7 +38,8 @@ pub struct RawLayout {
     pub height: u32,
     /// Channels per pixel (Raw Options' Count).
     pub channels: u32,
-    /// Bits per sample: 8, 16 or 32.
+    /// Bits per sample: 8, 16 or 32; fork addition: 10 or 12 are 16-bit samples holding a 10/12-bit
+    /// sensor value (0..=1023 / 0..=4095), scaled to the full 16-bit range on import.
     pub depth: u32,
     /// Byte order of 16- and 32-bit samples.
     pub byte_order: ByteOrder,
@@ -58,9 +59,17 @@ impl RawLayout {
         RawLayout { width, height, channels: 1, depth: 8, byte_order: ByteOrder::default(), interleaved: true, header: 0 }
     }
 
+    /// Bytes one sample takes in the file: 10- and 12-bit values sit in 16-bit words.
+    fn sample_bytes(&self) -> u32 {
+        match self.depth {
+            10 | 12 => 2,
+            d => d / 8,
+        }
+    }
+
     /// The bytes the pixels take after the header, `None` if that overflows `u64`.
     pub fn pixel_bytes(&self) -> Option<u64> {
-        u64::from(self.width).checked_mul(u64::from(self.height))?.checked_mul(u64::from(self.channels))?.checked_mul(u64::from(self.depth / 8))
+        u64::from(self.width).checked_mul(u64::from(self.height))?.checked_mul(u64::from(self.channels))?.checked_mul(u64::from(self.sample_bytes()))
     }
 
     /// Whether this layout can be read from a file of `len` bytes, with the reason when it can't:
@@ -75,8 +84,8 @@ impl RawLayout {
         if !(1..=MAX_CHANNELS).contains(&self.channels) {
             return bad(format!("the channel count must be 1 to {MAX_CHANNELS}, not {}", self.channels));
         }
-        if !matches!(self.depth, 8 | 16 | 32) {
-            return bad(format!("the depth must be 8, 16 or 32 bits, not {}", self.depth));
+        if !matches!(self.depth, 8 | 10 | 12 | 16 | 32) {
+            return bad(format!("the depth must be 8, 10, 12, 16 or 32 bits, not {}", self.depth));
         }
         if self.header > len {
             return bad(format!("the {}-byte header is longer than the file ({len} bytes)", self.header));
@@ -90,8 +99,8 @@ impl RawLayout {
                 self.width, self.height, self.channels, self.depth, self.header
             ));
         }
-        if self.channels != 1 || self.depth != 8 {
-            let msg = format!("only 1 channel at 8 bits can be read so far, not {} channel(s) at {} bits", self.channels, self.depth);
+        if self.channels != 1 || !matches!(self.depth, 8 | 10 | 12 | 16) {
+            let msg = format!("only 1 channel at 8, 10, 12 or 16 bits can be read so far, not {} channel(s) at {} bits", self.channels, self.depth);
             return Err(IoError::Unsupported(msg));
         }
         Ok(())
@@ -116,12 +125,61 @@ pub fn import(name: &str, bytes: &[u8], layout: &RawLayout) -> Result<ImportResu
     // `check` proved the header fits and the rest is exactly the pixels.
     let pixels = &bytes[layout.header as usize..];
     // The copy is as large as the file: a machine without that much memory gets an error, not an abort.
-    let mut owned = crate::flat::try_buffer(pixels.len(), 1)?;
-    owned.extend_from_slice(pixels);
-    let img = Image::from_u8(layout.width, layout.height, ChannelLayout::Gray, owned)?;
+    let img = if matches!(layout.depth, 10 | 12 | 16) {
+        // Fork addition: one channel at 16 bits (e.g. 10/12-bit sensor RAW stored as uint16), Mac = big-endian, IBM PC = little-endian.
+        let le = layout.byte_order == ByteOrder::IbmPc;
+        // 10/12-bit sensor values are stretched to the 16-bit range (0..=1023 -> 0..=65535), so the picture shows at full brightness.
+        let max = match layout.depth {
+            10 => 1023u32,
+            12 => 4095u32,
+            _ => 65535u32,
+        };
+        let samples: Vec<u16> = pixels
+            .chunks_exact(2)
+            .map(|b| {
+                let v = if le { u16::from_le_bytes([b[0], b[1]]) } else { u16::from_be_bytes([b[0], b[1]]) };
+                if max == 65535 { v } else { (u32::from(v).min(max) * 65535 / max) as u16 }
+            })
+            .collect();
+        Image::from_u16(layout.width, layout.height, ChannelLayout::Gray, &samples)?
+    } else {
+        let mut owned = crate::flat::try_buffer(pixels.len(), 1)?;
+        owned.extend_from_slice(pixels);
+        Image::from_u8(layout.width, layout.height, ChannelLayout::Gray, owned)?
+    };
     let mut r = crate::flat::image_to_document(name, &img)?;
     photocraft_raster::spill::check_since(scratch_generation).map_err(IoError::Unsupported)?;
     r.document.scratch_health().map_err(IoError::Unsupported)?;
     r.source_read_only = true;
     Ok(r)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn layout(depth: u32, byte_order: ByteOrder) -> RawLayout {
+        RawLayout { width: 2, height: 1, channels: 1, depth, byte_order, interleaved: true, header: 0 }
+    }
+
+    #[test]
+    fn ten_and_twelve_bit_samples_sit_in_16_bit_words() {
+        for depth in [10, 12, 16] {
+            let l = layout(depth, ByteOrder::IbmPc);
+            assert_eq!(l.pixel_bytes(), Some(4), "depth {depth}");
+            assert!(l.check(4).is_ok(), "depth {depth}");
+        }
+        assert!(layout(11, ByteOrder::IbmPc).check(4).is_err());
+        assert!(layout(32, ByteOrder::IbmPc).check(8).is_err(), "32 bits is still refused");
+    }
+
+    #[test]
+    fn ten_and_twelve_bit_values_are_stretched_to_the_16_bit_range() {
+        // Little-endian words: 0, 1023 (10-bit full scale) and 0, 4095 (12-bit full scale).
+        let ten = import("a.raw", &[0, 0, 0xFF, 0x03], &layout(10, ByteOrder::IbmPc)).unwrap();
+        let twelve = import("b.raw", &[0, 0, 0xFF, 0x0F], &layout(12, ByteOrder::IbmPc)).unwrap();
+        for r in [ten, twelve] {
+            assert_eq!((r.document.size.width, r.document.size.height), (2, 1));
+        }
+    }
 }

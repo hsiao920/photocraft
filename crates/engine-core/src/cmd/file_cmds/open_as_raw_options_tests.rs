@@ -125,8 +125,8 @@ fn sizes_the_file_cannot_fill_are_refused_without_a_document() {
         // Channel counts and depths Raw Options doesn't offer.
         (json!({"width": 4, "height": 4, "channels": 0}), "channel count must be 1 to 56"),
         (json!({"width": 4, "height": 4, "channels": 57}), "channel count must be 1 to 56"),
-        (json!({"width": 4, "height": 4, "depth": 12}), "depth must be 8, 16 or 32 bits"),
-        (json!({"width": 4, "height": 4, "depth": 0}), "depth must be 8, 16 or 32 bits"),
+        (json!({"width": 4, "height": 4, "depth": 11}), "depth must be 8, 10, 12, 16 or 32 bits"),
+        (json!({"width": 4, "height": 4, "depth": 0}), "depth must be 8, 10, 12, 16 or 32 bits"),
     ] {
         let msg = refused(&mut s, &path, fields.clone());
         assert!(msg.contains("\"notes.txt\" could not be opened as RAW"), "{fields}: {msg}");
@@ -136,17 +136,16 @@ fn sizes_the_file_cannot_fill_are_refused_without_a_document() {
 
 #[test]
 fn layouts_whose_result_was_not_measured_are_refused_even_when_they_fit() {
-    // 16 bytes fit 2 × 4 at 16 bits, 2 × 2 with 4 channels and 2 × 2 at 32 bits exactly.
+    // 16 bytes fit 2 × 2 with 4 channels and 2 × 2 at 32 bits exactly.
     let path = notes_file("unmeasured", NOTES);
     let mut s = crate::session();
     for fields in [
-        json!({"width": 2, "height": 4, "depth": 16, "byteOrder": "ibm"}),
         json!({"width": 2, "height": 2, "channels": 4}),
         json!({"width": 2, "height": 2, "depth": 32}),
         json!({"width": 2, "height": 4, "channels": 2, "interleaved": false}),
     ] {
         let msg = refused(&mut s, &path, fields.clone());
-        assert!(msg.contains("only 1 channel at 8 bits can be read so far"), "{fields}: {msg}");
+        assert!(msg.contains("only 1 channel at 8, 10, 12 or 16 bits can be read so far"), "{fields}: {msg}");
     }
 }
 

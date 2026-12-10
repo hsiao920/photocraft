@@ -422,7 +422,16 @@ impl PhotocraftApp {
             match picked {
                 Picked::Paths(paths) => {
                     let first: Vec<String> = paths.iter().take(1).map(|p| path_string(p)).collect();
-                    app.open_paths_in_order(&first);
+                    // Fork fix: a `.raw` file picked in Open As is read as Photoshop Raw, so Raw Options opens
+                    // (`file.openAs` with `as: raw`); a camera raw still opens as one (Raw Options' intercept hands it back).
+                    let raw_pick =
+                        first.first().filter(|p| std::path::Path::new(p.as_str()).extension().is_some_and(|e| e.eq_ignore_ascii_case("raw"))).cloned();
+                    if let Some(path) = raw_pick {
+                        let outcome = app.run("file.openAs", json!({"path": crate::file_open::absolute(&path), "as": "raw"}));
+                        crate::dialogs::alerts::report(app, outcome);
+                    } else {
+                        app.open_paths_in_order(&first);
+                    }
                 }
                 Picked::Contents(files) => app.open_contents(files.into_iter().take(1).collect()),
                 Picked::Saved { .. } | Picked::Cancelled | Picked::Unavailable(_) | Picked::Failed(_) | Picked::Downloaded(_) => return Err(UNEXPECTED.into()),

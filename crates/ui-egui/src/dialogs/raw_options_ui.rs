@@ -186,14 +186,19 @@ fn rows(describe: &str, layout: &RawLayout) -> Vec<Param> {
         Param::new("interleaved", tl!("Interleaved"), ParamKind::bool(layout.interleaved)).disabled(),
         Param::new("transparency", tl!("Last Channel is Transparency"), ParamKind::bool(false)).disabled(),
         Param::section(tl!("Depth")),
-        Param::new("depth", tl!("Depth"), ParamKind::radio(options(&[("8", tl!("8 Bits")), ("16", tl!("16 Bits")), ("32", tl!("32 Bits"))]), Some("8".into())))
-            .options_in_row()
-            .disabled_option("16", tl!("Only 8 bits can be read so far"))
-            .disabled_option("32", tl!("Only 8 bits can be read so far")),
+        Param::new(
+            "depth",
+            tl!("Depth"),
+            ParamKind::radio(
+                options(&[("8", tl!("8 Bits")), ("10", tl!("10 Bits")), ("12", tl!("12 Bits")), ("16", tl!("16 Bits")), ("32", tl!("32 Bits"))]),
+                Some("8".into()),
+            ),
+        )
+        .options_in_row()
+        .disabled_option("32", tl!("Only 8, 10, 12 and 16 bits can be read so far")),
         Param::section(tl!("Byte Order")),
         Param::new("byteOrder", tl!("Byte Order"), ParamKind::radio(options(&[("mac", tl!("Mac")), ("ibm", tl!("IBM PC"))]), Some("mac".into())))
-            .options_in_row()
-            .disabled(),
+            .options_in_row(),
         Param::section(tl!("Header")),
         Param::new("header", tl!("Size (bytes)"), ParamKind::int(Some(0), None, 0)),
         Param::new("retain", tl!("Retain When Saving"), ParamKind::bool(false)).disabled(),
